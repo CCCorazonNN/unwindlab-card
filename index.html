@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="A 3D interactive greeting card from UnwindLab — open the wax-sealed envelope, unfold the card, and scratch to reveal a secret.">
+<title>A card for you · UnwindLab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Great+Vibes&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="./card.css">
+</head>
+<body data-theme="snow">
+<script>
+/* ============================ CONFIG — EDIT ME ============================
+   SHOP_URL: where "Create your own card ✨" points (your Gumroad product
+   page, Ko-fi shop, or store link). Replace the placeholder before launch.
+   ========================================================================== */
+var SHOP_URL = 'https://YOUR-GUMROAD-LINK';
+</script>
+
+<canvas id="fx" aria-hidden="true"></canvas>
+
+<div class="stage" id="stage">
+  <div class="brand">UnwindLab<small data-i18n="brandSub">slow living · quiet joy</small></div>
+  <div class="preview-bar" id="previewBar" data-i18n="previewBar">Preview mode — the countdown is skipped for you</div>
+
+  <!-- Act 1 · wax-sealed envelope -->
+  <section class="scene active" id="sceneEnv" aria-label="Sealed envelope">
+    <div class="env-wrap">
+      <div class="env-halo" aria-hidden="true"></div>
+      <div class="envelope" id="envelope" role="button" tabindex="0" aria-label="Envelope, tap the wax seal to open">
+        <div class="env-body"></div>
+        <div class="env-peek paper-tex"><span class="peek-mark">✦</span></div>
+        <div class="env-pocket"></div>
+        <div class="env-flap"></div>
+        <button class="seal" id="seal" aria-label="Break the wax seal">
+          <span id="sealEmblem"></span>
+          <span class="seal-lock" id="sealLock"></span>
+        </button>
+      </div>
+      <p class="lock-note" id="lockNote" aria-live="polite"></p>
+      <p class="hint" id="envHint"><span class="pulse">Tap the wax seal to open</span></p>
+      <button class="skip-link" id="skipBtn" data-i18n="skipCountdown" hidden>Preview — skip the countdown →</button>
+    </div>
+  </section>
+
+  <!-- Act 2 · the card -->
+  <section class="scene" id="sceneCard" aria-label="Greeting card">
+    <div class="book-stage">
+      <div id="bookHost" class="book-host"></div>
+      <p class="hint" id="cardHint"><span class="pulse">Tap the card to open it</span></p>
+      <div class="card-actions">
+        <button class="chip-btn" id="flipBtn">Open the card</button>
+        <button class="chip-btn" id="gyroBtn" data-i18n="gyroBtn" hidden>Enable motion tilt</button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<button class="mute-btn" id="muteBtn" data-i18n-aria="muteLabel" aria-label="Mute or unmute the music" hidden>♪</button>
+<div class="lang-switch" id="langSwitch">
+  <button class="lang-pill" id="langPill" type="button" aria-haspopup="true" aria-expanded="false"><span id="langPillLabel">EN</span><span class="lang-caret">▾</span></button>
+  <div class="lang-menu" id="langMenu" role="menu" hidden></div>
+</div>
+<a class="shop-btn" id="shopBtn" href="https://YOUR-GUMROAD-LINK" rel="noopener" data-i18n="shopBtn">Create your own card ✨</a>
+
+<script src="./card.js"></script>
+<script>
+(function () {
+  'use strict';
+  var params = new URLSearchParams(location.search);
+  var previewMode = params.get('preview') === '1';
+  var state = { data: null, locked: false, opened: false, bookOpen: false, scratched: false, lang: 'en', isDemo: true, built: false };
+  window.__UL = state;
+
+  var $ = function (id) { return document.getElementById(id); };
+  var sceneEnv = $('sceneEnv'), sceneCard = $('sceneCard');
+  var envelope = $('envelope'), seal = $('seal'), lockNote = $('lockNote');
+  var envHint = $('envHint'), skipBtn = $('skipBtn');
+  var muteBtn = $('muteBtn'), flipBtn = $('flipBtn'), gyroBtn = $('gyroBtn');
+  var cardHint = $('cardHint');
+  var music = new UL_MusicBox();
+  state.musicBox = music; /* test hook: lets acceptance checks read ctx state */
+  var skipUnlock = false;
+  var tilt = null;
+  var langSwitch = null;
+
+  function lockText() {
+    if (skipUnlock) return null;
+    return ul_unlockText(state.data.unlock, null, state.lang);
+  }
+  function refreshLock() {
+    var t = lockText();
+    state.locked = !!t;
+    if (t) {
+      seal.classList.add('locked');
+      lockNote.textContent = t;
+      envHint.innerHTML = '<span class="pulse">' + ul_t('envHintLocked', state.lang) + '</span>';
+      if (previewMode) skipBtn.hidden = false;
+    } else {
+      seal.classList.remove('locked');
+      lockNote.textContent = '';
+      envHint.innerHTML = '<span class="pulse">' + ul_t('envHintOpen', state.lang) + '</span>';
+      skipBtn.hidden = true;
+    }
+  }
+
+  function openEnvelope() {
+    if (state.opened) return;
+    if (state.locked) {
+      envelope.classList.remove('shake');
+      void envelope.offsetWidth; /* restart the shake animation */
+      envelope.classList.add('shake');
+      return;
+    }
+    state.opened = true;
+    if (state.data.music) {
+      if (music.start()) {
+        muteBtn.hidden = false;
+      }
+    }
+    seal.classList.add('broken');
+    envelope.classList.add('open');
+    setTimeout(function () {
+      sceneEnv.classList.add('leaving');
+      sceneEnv.classList.remove('active');
+      sceneCard.classList.add('active');
+    }, 1650);
+  }
+
+  function refreshCardHint() {
+    if (state.bookOpen) {
+      cardHint.innerHTML = '<span>' + ul_t('cardHintOpen', state.lang) + (state.data.secret ? ul_t('cardHintSecret', state.lang) : '') + '</span>';
+    } else {
+      cardHint.innerHTML = '<span class="pulse">' + ul_t('cardHintClosed', state.lang) + '</span>';
+    }
+  }
+  function toggleBook() {
+    var book = document.querySelector('#bookHost .book');
+    if (!book) return;
+    state.bookOpen = !state.bookOpen;
+    ul_setBookOpen($('bookHost'), book, state.bookOpen);
+    flipBtn.textContent = ul_t(state.bookOpen ? 'flipClose' : 'flipOpen', state.lang);
+    refreshCardHint();
+  }
+  /* (Re)build the book for the current language. Custom cards keep their
+     own To/Message/From/Secret; only the chrome copy localizes. The demo
+     card is re-derived per language. */
+  function buildBook() {
+    if (state.isDemo) state.data = ul_demoCard(state.lang);
+    var rendered = ul_renderBook($('bookHost'), state.data, {
+      lang: state.lang,
+      onCoverClick: toggleBook,
+      onScratchDone: function () { state.scratched = true; },
+    });
+    tilt = ul_attachTilt(rendered.book);
+    ul_setBookOpen($('bookHost'), rendered.book, state.bookOpen);
+    flipBtn.textContent = ul_t(state.bookOpen ? 'flipClose' : 'flipOpen', state.lang);
+    refreshCardHint();
+  }
+  function setLang(lang) {
+    lang = ul_normLang(lang);
+    if (lang === state.lang && state.built) { langSwitch.sync(); return; }
+    state.lang = lang;
+    document.documentElement.lang = UL_LOCALES[lang];
+    document.body.setAttribute('data-lang', lang);
+    document.title = ul_t('pageTitleCard', lang);
+    ul_applyI18n(lang);
+    langSwitch.sync();
+    refreshLock();
+    buildBook();
+    state.built = true;
+  }
+
+  async function init() {
+    var data = null;
+    var isDemo = true;
+    var hash = location.hash.indexOf('#c=') === 0 ? location.hash.slice(3) : '';
+    if (hash) {
+      var decoded = await ul_decodeCard(hash);
+      if (decoded) { data = decoded; isDemo = false; }
+    }
+    var lang = (data && data.lang) || 'en';
+    if (isDemo) data = ul_demoCard(lang);
+    state.data = data;
+    state.isDemo = isDemo;
+    if (previewMode) {
+      $('previewBar').classList.add('show');
+      document.body.classList.add('preview-mode');
+    }
+
+    var themeId = ul_applyTheme(document.body, data.t);
+    var theme = ul_themeText(data.t, lang);
+    $('shopBtn').href = SHOP_URL;
+    $('sealEmblem').innerHTML = UL_EMBLEMS[theme.emblem] || '';
+    $('sealLock').innerHTML = UL_EMBLEMS.lock;
+
+    if (data.snow) {
+      var fx = new UL_Particles($('fx'), theme.particle);
+      fx.start();
+    }
+
+    langSwitch = ul_initLangSwitch($('langPill'), $('langPillLabel'), $('langMenu'), function () { return state.lang; }, setLang);
+    /* setLang applies the copy, lock text and builds the book (hidden
+       scene) so it is ready after the open. */
+    setLang(lang);
+
+    seal.addEventListener('click', function (e) { e.stopPropagation(); openEnvelope(); });
+    envelope.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openEnvelope(); }
+    });
+    /* swipe up on the envelope also breaks the seal */
+    var touchY = null;
+    envelope.addEventListener('touchstart', function (e) { touchY = e.touches[0].clientY; }, { passive: true });
+    envelope.addEventListener('touchend', function (e) {
+      if (touchY == null) return;
+      var dy = e.changedTouches[0].clientY - touchY;
+      touchY = null;
+      if (dy < -45) openEnvelope();
+    }, { passive: true });
+
+    skipBtn.addEventListener('click', function () {
+      skipUnlock = true;
+      refreshLock();
+    });
+    flipBtn.addEventListener('click', toggleBook);
+    if (typeof DeviceOrientationEvent !== 'undefined') {
+      gyroBtn.hidden = false;
+      gyroBtn.addEventListener('click', function () {
+        tilt.enableGyro();
+        gyroBtn.hidden = true;
+      });
+    }
+    muteBtn.addEventListener('click', function () {
+      var m = !music.muted;
+      music.setMuted(m);
+      muteBtn.classList.toggle('muted', m);
+    });
+
+    refreshLock();
+    setInterval(refreshLock, 30000);
+    /* v3: re-fit the spread (page width / stage width) on resize/rotate. */
+    window.addEventListener('resize', function () {
+      var b = document.querySelector('#bookHost .book');
+      if (b) ul_setBookOpen($('bookHost'), b, state.bookOpen);
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
+</script>
+</body>
+</html>
